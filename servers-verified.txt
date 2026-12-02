@@ -1,0 +1,17 @@
+47.243.92.199:3128	chatgpt+openrouter+janitorai
+42.96.15.210:60001	chatgpt+openrouter+janitorai
+42.96.12.16:55555	chatgpt+openrouter+janitorai
+210.8.69.103:808	chatgpt+openrouter+janitorai
+45.155.226.177:3128	chatgpt+openrouter
+65.108.159.129:8080	chatgpt+openrouter
+216.125.18.67:3128	chatgpt+openrouter
+20.98.234.24:8080	chatgpt+janitorai
+4.144.146.21:80	chatgpt+openrouter
+212.252.73.18:8080	chatgpt+openrouter
+50.238.106.26:3128	chatgpt+openrouter
+201.28.86.18:61804	chatgpt+openrouter
+147.161.246.34:11209	chatgpt
+181.78.195.136:999	chatgpt
+180.191.232.80:3128	chatgpt
+140.246.125.194:9099	chatgpt
+195.158.8.123:3128	janitorai

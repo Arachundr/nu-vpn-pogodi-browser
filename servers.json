@@ -1,0 +1,22 @@
+{
+  "refreshAfterMs": 21600000,
+  "maxServers": 60,
+  "perSubnet": 4,
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt"
+    },
+    {
+      "url": "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=ipport&format=text&timeout=5000"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt"
+    },
+    {
+      "url": "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt"
+    }
+  ]
+}

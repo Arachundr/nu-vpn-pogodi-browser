@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Ну, ВПН, погоди!</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="popup">
+  <header class="head">
+    <div class="brand"><span data-ears aria-hidden="true"></span><span class="brand-name">Ну, ВПН, погоди!</span></div>
+    <button class="power" id="power" data-state="off" aria-live="polite" aria-label="Включить или выключить VPN">
+      <span class="power-hare" data-hare></span>
+      <span class="power-label" id="powerLabel">Выключено</span>
+    </button>
+    <button class="icon-btn" id="openOptions" title="Настройки" aria-label="Настройки">⚙</button>
+  </header>
+
+  <div class="banner" id="siteBanner" hidden>
+    <span class="banner-text" id="bannerText"></span>
+    <div class="banner-actions">
+      <button class="banner-btn" id="bannerAdd" type="button">Добавить в исключения</button>
+      <button class="banner-btn off" id="bannerOff" type="button">Отключить VPN</button>
+    </div>
+  </div>
+
+  <p class="error" id="error" hidden></p>
+
+  <section class="status-block">
+    <span class="chip" id="chipTab" data-state="off">Эта вкладка: служебная</span>
+    <span class="chip" id="chipServer" data-state="off">Авто</span>
+    <span class="chip" id="chipPing" data-state="off">Пинг обновлён: —</span>
+  </section>
+
+  <section class="mode-block">
+    <div class="mode-seg" id="modeSeg" role="group" aria-label="Режим">
+      <button class="seg" type="button" data-mode="all" aria-pressed="true">Весь трафик</button>
+      <button class="seg" type="button" data-mode="exclude" aria-pressed="false">Всё, кроме</button>
+      <button class="seg" type="button" data-mode="only" aria-pressed="false">Только список</button>
+    </div>
+  </section>
+
+  <section class="sites-block">
+    <label class="sr-only" for="siteList">Список доменов</label>
+    <textarea id="siteList" placeholder="example.com&#10;bank.ru"></textarea>
+    <div class="add-row">
+      <input type="text" id="siteInput" placeholder="Вставить ссылку или домен" aria-label="Добавить сайт">
+      <button class="add-btn" id="siteAdd" type="button" aria-label="Добавить">+</button>
+    </div>
+    <span class="counter" id="siteCount">0 доменов</span>
+  </section>
+
+  <p class="status-line" id="statusLine" role="status"></p>
+
+  <section class="servers-block">
+    <div class="servers-head">
+      <span class="row-label">Серверы</span>
+      <span class="servers-hint" id="serversHint"></span>
+    </div>
+    <div class="server-list" id="serverList"></div>
+  </section>
+
+  <div class="foot-links">
+    <a href="#" id="pingNow">Обновить пинг сейчас</a>
+    <a href="#" id="openOptionsLink">Расширенные настройки</a>
+  </div>
+
+  <footer>
+    <span id="footerState">Прокси выключен</span>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

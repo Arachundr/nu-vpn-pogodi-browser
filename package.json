@@ -1,0 +1,12 @@
+{
+  "name": "nu-vpn-pogodi",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "ну, ВПН, погоди! — браузерный прокси с раздельным туннелированием",
+  "scripts": {
+    "test": "node tests/run.mjs && node tests/engine.test.mjs && node tests/free-servers.test.mjs",
+    "icons": "node tools/make-icons.mjs",
+    "find-servers": "node tools/find-servers.mjs"
+  }
+}

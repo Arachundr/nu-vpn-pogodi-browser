@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-11-26T12:00:00.000Z",
+  "note": "Проверено напрямую из Самары (Ростелеком): реальная страна exit-IP + доступ к chatgpt.com, openrouter.ai, janitorai.com",
+  "servers": [
+    { "ip": "47.243.92.199", "port": 3128, "country": "Гонконг", "label": "Гонконг · 47.243.92.199:3128", "note": "ChatGPT, OpenRouter, JanitorAI" },
+    { "ip": "42.96.15.210", "port": 60001, "country": "Вьетнам", "label": "Вьетнам · 42.96.15.210:60001", "note": "ChatGPT, OpenRouter, JanitorAI" },
+    { "ip": "42.96.12.16", "port": 55555, "country": "Вьетнам", "label": "Вьетнам · 42.96.12.16:55555", "note": "ChatGPT, OpenRouter, JanitorAI" },
+    { "ip": "210.8.69.103", "port": 808, "country": "Австралия", "label": "Австралия · 210.8.69.103:808", "note": "ChatGPT, OpenRouter, JanitorAI" },
+    { "ip": "45.155.226.177", "port": 3128, "country": "Испания", "label": "Испания · 45.155.226.177:3128", "note": "ChatGPT, OpenRouter" },
+    { "ip": "65.108.159.129", "port": 8080, "country": "Финляндия", "label": "Финляндия · 65.108.159.129:8080", "note": "ChatGPT, OpenRouter" },
+    { "ip": "216.125.18.67", "port": 3128, "country": "США", "label": "США · 216.125.18.67:3128", "note": "ChatGPT, OpenRouter" },
+    { "ip": "20.98.234.24", "port": 8080, "country": "США", "label": "США · 20.98.234.24:8080", "note": "ChatGPT, JanitorAI" },
+    { "ip": "4.144.146.21", "port": 80, "country": "Сингапур", "label": "Сингапур · 4.144.146.21:80", "note": "ChatGPT, OpenRouter" },
+    { "ip": "212.252.73.18", "port": 8080, "country": "Турция", "label": "Турция · 212.252.73.18:8080", "note": "ChatGPT, OpenRouter" },
+    { "ip": "50.238.106.26", "port": 3128, "country": "США", "label": "США · 50.238.106.26:3128", "note": "ChatGPT, OpenRouter" },
+    { "ip": "201.28.86.18", "port": 61804, "country": "Бразилия", "label": "Бразилия · 201.28.86.18:61804", "note": "ChatGPT, OpenRouter" },
+    { "ip": "147.161.246.34", "port": 11209, "country": "Швейцария", "label": "Швейцария · 147.161.246.34:11209", "note": "ChatGPT" },
+    { "ip": "181.78.195.136", "port": 999, "country": "Эквадор", "label": "Эквадор · 181.78.195.136:999", "note": "ChatGPT" },
+    { "ip": "180.191.232.80", "port": 3128, "country": "Филиппины", "label": "Филиппины · 180.191.232.80:3128", "note": "ChatGPT" },
+    { "ip": "140.246.125.194", "port": 9099, "country": "Китай", "label": "Китай · 140.246.125.194:9099", "note": "ChatGPT" },
+    { "ip": "195.158.8.123", "port": 3128, "country": "Узбекистан", "label": "Узбекистан · 195.158.8.123:3128", "note": "JanitorAI" }
+  ]
+}

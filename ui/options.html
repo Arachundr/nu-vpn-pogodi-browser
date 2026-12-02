@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>ну, ВПН, погоди! — настройки</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="options">
+  <div class="wrap">
+    <header>
+      <h1 class="page-title">ну, ВПН, погоди!</h1>
+      <p class="page-sub">Прокси для браузера с раздельным туннелированием. Всё применяется сразу — погнали!</p>
+    </header>
+
+    <section class="section">
+      <h2>Кого пускаем в нору</h2>
+      <p class="hint">Локальная сеть, localhost и служебные адреса всегда идут напрямую.</p>
+
+      <div class="radios">
+        <label><input type="radio" name="splitMode" value="all"> Весь трафик</label>
+        <label><input type="radio" name="splitMode" value="exclude"> Весь, кроме списка</label>
+        <label><input type="radio" name="splitMode" value="only"> Только список</label>
+      </div>
+
+      <div class="field" id="excludeField">
+        <span>Не пускать через VPN (по одному домену в строке)</span>
+        <textarea id="excludeList" placeholder="example.com&#10;bank.ru"></textarea>
+        <p class="hint">Можно вставить любую ссылку — сайт сам вырежет лишнее. Например: <code>https://example.com/page?x=1</code> → <code>example.com</code></p>
+      </div>
+
+      <div class="field" id="onlyField">
+        <span>Пускать через VPN только это (по одному домену в строке)</span>
+        <textarea id="onlyList" placeholder="youtube.com&#10;discord.com"></textarea>
+        <p class="hint">Можно вставить любую ссылку — сайт сам вырежет лишнее. Например: <code>https://youtube.com/watch?v=abc</code> → <code>youtube.com</code></p>
+      </div>
+
+      <p class="hint">Поддомены учитываются автоматически: <code>example.com</code> покрывает <code>www.example.com</code>.</p>
+
+      <div class="field" id="pasteLinkField">
+        <span>Быстрая вставка ссылки</span>
+        <div class="actions">
+          <input type="text" id="pasteLinkInput" placeholder="Вставьте ссылку сюда (https://...)" style="flex:1;min-width:200px">
+          <button class="ghost" id="pasteLinkBtn" type="button">Добавить</button>
+        </div>
+        <span class="note" id="pasteLinkNote"></span>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Погоня за сервером</h2>
+      <p class="hint">Заяц сам следит за сервером и перепрыгивает на другой, если этот тормозит или отвалился. Настройте характер погони — или оставьте как есть.</p>
+
+      <div class="radios" id="chasePresets">
+        <label><input type="radio" name="chasePreset" value="calm"> Спокойно</label>
+        <label><input type="radio" name="chasePreset" value="normal"> Обычно</label>
+        <label><input type="radio" name="chasePreset" value="fast"> Резво</label>
+      </div>
+      <p class="hint" id="chaseHint">Обычно: меняет сервер, если он не отвечает или дважды подряд тормозит.</p>
+
+      <div class="check">
+        <input type="checkbox" id="autoEnabled">
+        <div>
+          Вообще переключать сервер автоматически
+          <small>Если снять галочку, заяц будет держаться за выбранный сервер до конца.</small>
+        </div>
+      </div>
+
+      <details class="advanced">
+        <summary>Тонкая настройка (обычно не нужно)</summary>
+        <div class="grid">
+          <label class="field"><span>Порог «медленно», мс</span>
+            <input type="number" id="pingThresholdMs" min="200" max="20000" step="100">
+          </label>
+          <label class="field"><span>Замеров «медленно» до смены</span>
+            <input type="number" id="slowStrikes" min="1" max="20" step="1">
+          </label>
+          <label class="field"><span>Провалов до смены</span>
+            <input type="number" id="failureStrikes" min="1" max="20" step="1">
+          </label>
+          <label class="field"><span>Попыток за подключение</span>
+            <input type="number" id="maxAttempts" min="1" max="12" step="1">
+          </label>
+          <label class="field"><span>Максимум смен за окно</span>
+            <input type="number" id="maxSwitches" min="1" max="20" step="1">
+          </label>
+          <label class="field"><span>Проверка каждые, мин</span>
+            <input type="number" id="healthIntervalMin" min="1" max="120" step="1">
+          </label>
+          <label class="field"><span>Проверять скорость серверов каждые, мин</span>
+            <input type="number" id="pingIntervalMin" min="5" max="10" step="1">
+            <span class="hint">5 минут — по умолчанию. Замер идёт через каждый сервер, 3 попытки, берётся медиана.</span>
+          </label>
+        </div>
+        <p class="hint">Ограничение «максимум смен за окно» — это и есть защита от бесконечного перебора: когда лимит исчерпан, заяц останавливается и честно говорит об этом.</p>
+      </details>
+    </section>
+
+    <section class="section">
+      <h2>Маскировка</h2>
+      <div class="check">
+        <input type="checkbox" id="webrtcStrict">
+        <div>
+          Блокировать WebRTC-утечки, пока VPN включён
+          <small>Отключите, если ломаются звонки в Discord или браузерные конференции.</small>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>Поведение при выключении</span>
+        <div class="radios">
+          <label><input type="radio" name="offBehavior" value="direct"> Прямое подключение</label>
+          <label><input type="radio" name="offBehavior" value="restore"> Вернуть прежние настройки прокси</label>
+        </div>
+        <p class="hint">«Прямое» — предсказуемо и всегда восстанавливает обычную сеть.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Норы и тропинки</h2>
+      <p class="hint" id="poolStatus">Пул ещё не загружен.</p>
+      <div class="actions">
+        <button class="ghost" id="refreshServers">Обновить бесплатные серверы</button>
+        <button class="ghost" id="loadDiagnostics">Показать диагностику</button>
+      </div>
+
+      <div class="field">
+        <span>Свои прокси (host:port, можно user:pass@host:port)</span>
+        <textarea id="manualServers" placeholder="1.2.3.4:8080&#10;user:pass@5.6.7.8:3128"></textarea>
+      </div>
+      <div class="actions">
+        <button class="primary" id="importServers">Заменить список своими</button>
+        <span class="note" id="importNote"></span>
+      </div>
+      <p class="hint">Свои прокси сохраняются отдельно и не пропадают при обновлении бесплатного списка. Пустое поле — удалить свои.</p>
+    </section>
+
+    <section class="section">
+      <h2>Запомнить</h2>
+      <div class="actions">
+        <button class="primary" id="save">Сохранить настройки</button>
+        <button class="ghost" id="reset">Сбросить всё</button>
+        <span class="status-line" id="saveStatus" role="status"></span>
+      </div>
+      <p class="note">Смена режима или списка сразу применяется к активному подключению.</p>
+    </section>
+
+    <section class="section">
+      <h2>Что там с зайцем</h2>
+      <pre class="diag" id="diag">Нажмите «Показать диагностику».</pre>
+    </section>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>
