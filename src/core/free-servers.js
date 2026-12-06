@@ -6,27 +6,22 @@
 // request so the extension can offer the real free servers on top of its own
 // pool.
 //
-// No account, no premium grant: these keys answer without any token. If the
+// The server list itself comes from the catalog API, ordered by live load. No
+// account, no premium grant: these keys answer without any token. If the
 // service is unreachable we fall back to the cached copy, then to nothing.
 
 import { migrateKeys } from './storage.js';
+import { fetchCatalog, fetchLoads, countryForKey } from './catalog.js';
 
 const SESSION_URL = 'https://bal.clause.su/api/proxy-session/v2';
 const CACHE_KEY = 'freeCache';
 const INSTALL_ID_KEY = 'installId';
 const FETCH_TIMEOUT_MS = 6000;
+const VERSION = '2.0.73';
 
-// key -> human country. `pinned` marks the golden three (one per country).
-export const FREE_SERVER_KEYS = Object.freeze([
-  { key: 'frankfurt', country: 'Германия', pinned: true },
-  { key: 'vienna_free', country: 'Австрия', pinned: true },
-  { key: 'netherlands_free', country: 'Нидерланды', pinned: true },
-  { key: 'vienna_free_2', country: 'Австрия', pinned: false },
-  { key: 'vienna_free_3', country: 'Австрия', pinned: false },
-  { key: 'netherlands_backup_3', country: 'Нидерланды', pinned: false },
-]);
-
-const VERSION = '2.0.22';
+const PINNED_KEYS = Object.freeze(['frankfurt', 'vienna_free', 'netherlands_free']);
+const MAX_KEYS = 18;
+const MAX_PARALLEL = 10;
 
 function randomInstallId() {
   try {
@@ -113,6 +108,47 @@ function toServer(def, data) {
   };
 }
 
+// Pinned first, then the freest keys; keys without load data go last.
+function buildDefs(catalogKeys, loads) {
+  const present = new Set(catalogKeys);
+  const ranked = [...catalogKeys].sort((a, b) => {
+    const aHas = Number.isFinite(loads[a]);
+    const bHas = Number.isFinite(loads[b]);
+    if (aHas && bHas) return loads[a] - loads[b];
+    if (aHas) return -1;
+    if (bHas) return 1;
+    return 0;
+  });
+  const pinned = PINNED_KEYS.filter(key => present.has(key));
+  const rest = ranked.filter(key => !PINNED_KEYS.includes(key));
+  return [...pinned, ...rest].slice(0, MAX_KEYS).map(key => ({
+    key,
+    country: countryForKey(key),
+    pinned: PINNED_KEYS.includes(key),
+  }));
+}
+
+// At most MAX_PARALLEL session requests in flight. A failed key just yields null.
+async function collectSessions(defs, installId) {
+  const results = new Array(defs.length).fill(null);
+  let cursor = 0;
+  async function runner() {
+    for (;;) {
+      const index = cursor++;
+      if (index >= defs.length) return;
+      const def = defs[index];
+      const data = await requestSession(def.key, installId);
+      if (!data) continue;
+      const server = toServer(def, data);
+      if (!server) continue;
+      const ttl = Number(data.auth.ttlSeconds) > 0 ? Number(data.auth.ttlSeconds) : 1800;
+      results[index] = { server, expiry: Date.now() + ttl * 1000 };
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL, defs.length) }, runner));
+  return results;
+}
+
 /**
  * Returns the free servers (cached for their TTL). Never throws: on any failure
  * it returns the last good cache, or an empty list.
@@ -125,17 +161,17 @@ export async function fetchFreeServers({ force = false } = {}) {
   }
 
   const installId = await getInstallId();
+  const catalog = await fetchCatalog();
+  const loads = await fetchLoads();
+  const defs = buildDefs(catalog.keys, loads);
+  const results = await collectSessions(defs, installId);
+
   const collected = [];
   let earliestExpiry = 0;
-  for (const def of FREE_SERVER_KEYS) {
-    const data = await requestSession(def.key, installId);
-    if (!data) continue;
-    const server = toServer(def, data);
-    if (!server) continue;
-    const ttl = Number(data.auth.ttlSeconds) > 0 ? Number(data.auth.ttlSeconds) : 1800;
-    const expiry = Date.now() + ttl * 1000;
-    if (!earliestExpiry || expiry < earliestExpiry) earliestExpiry = expiry;
-    collected.push(server);
+  for (const result of results) {
+    if (!result) continue;
+    if (!earliestExpiry || result.expiry < earliestExpiry) earliestExpiry = result.expiry;
+    collected.push(result.server);
   }
 
   if (collected.length === 0) {
