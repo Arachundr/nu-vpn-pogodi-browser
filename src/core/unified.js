@@ -8,6 +8,7 @@
 import { isHost, isPort, serverId } from './servers.js';
 import { UNIFIED_SEED } from './unified-seed.js';
 import { requestSessionForKey } from './free-servers.js';
+import { attachAnonVpnCreds } from './anonvpn.js';
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/Arachundr/nu-vpn-pogodi-catalog/master/servers.json';
 
@@ -146,6 +147,12 @@ async function hydrateBunnyCredentials(servers) {
   return out;
 }
 
+// Bunny first (its own cache/retry), then AnonVPN. With no AnonVPN nodes this
+// performs zero network requests.
+async function hydrateCredentials(servers) {
+  return attachAnonVpnCreds(await hydrateBunnyCredentials(servers));
+}
+
 function toServer(raw, source, key) {
   if (!raw || typeof raw !== 'object' || raw.status !== 'ok') return null;
   const host = String(raw.host || '').toLowerCase();
@@ -224,7 +231,7 @@ export async function fetchUnified({ force = false } = {}) {
     if (!force && cache && cache.data && now - Number(cache.at) < CACHE_TTL_MS) {
       const servers = parseUnifiedCatalog(cache.data);
       if (servers.length > 0) {
-        return { servers: await hydrateBunnyCredentials(servers), at: Number(cache.at) || 0, fromCache: true };
+        return { servers: await hydrateCredentials(servers), at: Number(cache.at) || 0, fromCache: true };
       }
     }
 
@@ -234,7 +241,7 @@ export async function fetchUnified({ force = false } = {}) {
       if (servers.length === 0) throw new Error('empty_catalog');
       const at = Date.now();
       await writeCache(at, data);
-      return { servers: await hydrateBunnyCredentials(servers), at, fromCache: false };
+      return { servers: await hydrateCredentials(servers), at, fromCache: false };
     } catch {
       // Serve the last good copy below.
     }
@@ -243,12 +250,12 @@ export async function fetchUnified({ force = false } = {}) {
     if (cache && cache.data) {
       const servers = parseUnifiedCatalog(cache.data);
       if (servers.length > 0) {
-        return { servers: await hydrateBunnyCredentials(servers), at: Number(cache.at) || 0, fromCache: true };
+        return { servers: await hydrateCredentials(servers), at: Number(cache.at) || 0, fromCache: true };
       }
     }
 
-    return { servers: await hydrateBunnyCredentials(seedUnifiedServers()), at: 0, fromCache: false };
+    return { servers: await hydrateCredentials(seedUnifiedServers()), at: 0, fromCache: false };
   } catch {
-    return { servers: await hydrateBunnyCredentials(seedUnifiedServers()), at: 0, fromCache: false };
+    return { servers: await hydrateCredentials(seedUnifiedServers()), at: 0, fromCache: false };
   }
 }
