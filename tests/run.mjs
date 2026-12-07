@@ -32,9 +32,12 @@ import {
   median,
   summarizePing,
   sortByPing,
+  splitByAvailability,
+  runProbePool,
 } from '../src/core/policy.js';
 import { DEFAULT_STATE, PROBE_HOST, DIRECT_PROBE_HOST } from '../src/core/constants.js';
-import { pickIpUrls } from '../src/core/net.js';
+import { pickIpUrls, isPublicIp } from '../src/core/net.js';
+import { parseUnifiedCatalog, seedUnifiedServers } from '../src/core/unified.js';
 import { createResolver } from './pac-eval.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -339,6 +342,26 @@ check('sortByPing puts fresh data first and suspicious/unknown last', () => {
   eq(sortByPing([{ id: 'a' }, { id: 'b' }], stale, now).map(s => s.id), ['b', 'a']);
 });
 
+check('splitByAvailability shows only working servers and hides dead/no-data', () => {
+  const now = 1_000_000;
+  const servers = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }, { id: 'f' }];
+  const results = {
+    a: { ms: 900, ok: true, suspicious: false, err: null, reason: null, at: now - 1000 },
+    b: { ms: 120, ok: true, suspicious: false, err: null, reason: null, at: now - 1000 },
+    c: { ms: null, ok: false, suspicious: false, err: 'http_407', reason: 'http_407', at: now - 1000 },
+    d: { ms: null, ok: false, suspicious: false, err: 'timeout', reason: 'timeout', at: now - 1000 },
+    e: { ms: 4000, ok: true, suspicious: false, err: null, reason: null, at: now - 1000 },
+    // f: no data
+  };
+  const { visible, hidden } = splitByAvailability(servers, results, now);
+  eq(visible.map(s => s.id), ['b', 'a', 'e'], 'working servers sorted by ping');
+  eq(hidden.map(s => s.id), ['c', 'd', 'f'], 'HTTP 407, timeout and no-data hidden');
+
+  // A once-ok but stale record is not "available" any more.
+  const stale = { b: { ms: 100, ok: true, suspicious: false, err: null, reason: null, at: now - 20 * 60 * 1000 } };
+  eq(splitByAvailability([{ id: 'b' }], stale, now).visible.length, 0, 'stale result is hidden');
+});
+
 check('buildPac no longer injects probe hosts into the PAC', () => {
   const pac = buildPac(['site.com'], { host: '1.2.3.4', port: 8080 });
   // Probe hosts must NOT be forced through the proxy in "only" mode: the
@@ -392,6 +415,58 @@ check('pickIpUrls drops excluded probe hosts (exact and subdomain)', () => {
   eq(pickIpUrls(urls, ['api.ipify.org', 'icanhazip.com', 'ipinfo.io', 'checkip.amazonaws.com']),
     [], 'all excluded leaves nothing');
   eq(pickIpUrls(urls, ['nope.example']), urls, 'unrelated exclude keeps all');
+});
+
+// --- unified catalog -------------------------------------------------------
+
+check('parseUnifiedCatalog keeps only ok and sorts by ping', () => {
+  const data = {
+    servers: [
+      { id: 'a', source: 's', host: '5.5.5.5', port: 80, scheme: 'http', needs_auth: false, ping_ms: 500, status: 'ok', label: 'A' },
+      { id: 'b', source: 's', host: '6.6.6.6', port: 81, scheme: 'https', needs_auth: true, ping_ms: 100, status: 'ok' },
+      { id: 'c', source: 's', host: '7.7.7.7', port: 82, ping_ms: 50, status: 'fail' },
+      { id: 'd', source: 's', host: '8.8.8.8', port: 83, ping_ms: 1, status: 'leak' },
+      { id: 'e', source: 's', host: 'bad host', port: 84, ping_ms: 2, status: 'ok' },
+      { id: 'f', source: 's', host: '9.9.9.9', port: 99999, ping_ms: 3, status: 'ok' },
+    ],
+  };
+  const out = parseUnifiedCatalog(data);
+  eq(out.map(server => server.id), ['6.6.6.6:81', '5.5.5.5:80']);
+  eq(out[0].scheme, 'https');
+  eq(out[0].needsAuth, true);
+  eq(out[1].status, 'ok');
+  eq(out[1].pingMs, 500);
+});
+
+check('unified seed has every verified node in catalog order', () => {
+  const seed = seedUnifiedServers();
+  eq(seed.length, 11);
+  eq(seed[0].id, '45.130.130.220:8000');
+  eq(seed[0].host, '45.130.130.220');
+  eq(seed[0].port, 8000);
+  eq(seed[0].scheme, 'http');
+  eq(seed[0].needsAuth, true);
+  eq(seed[0].pingMs, 610);
+  ok(seed.every(server => server.status === 'ok'), 'seed entries are ok');
+  eq(seed.map(server => server.pingMs), [...seed.map(server => server.pingMs)].sort((a, b) => a - b));
+});
+
+check('isPublicIp rejects private and reserved addresses', () => {
+  for (const ip of ['10.0.0.1', '172.16.0.1', '172.31.252.5', '192.168.1.1',
+    '127.0.0.1', '169.254.1.1', '0.0.0.0', 'not-an-ip', '256.1.1.1']) {
+    eq(isPublicIp(ip), false, `must reject ${ip}`);
+  }
+  for (const ip of ['8.8.8.8', '203.0.113.9', '45.130.130.220']) {
+    eq(isPublicIp(ip), true, `must accept ${ip}`);
+  }
+});
+
+check('PAC for unified probing stays pure ASCII', () => {
+  const pac = buildPac({
+    extra: [{ hosts: ['api.ipify.org'], endpoint: { host: '1.2.3.4', port: 6443, scheme: 'https' } }],
+    endpoint: null,
+  });
+  ok(/^[\u0000-\u007F]*$/.test(pac), 'PAC must be pure ASCII');
 });
 
 // --- static checks ---------------------------------------------------------
@@ -571,6 +646,71 @@ try {
   passed += 1;
 } catch (error) {
   failures.push(`applyProxyConfig rejects non-ASCII PAC: ${error.message}`);
+}
+
+// Async check: the probe pool stops at the first answer, caps parallelism and
+// respects the overall budget.
+try {
+  const cancelProbe = () => signal => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  });
+  const first = await runProbePool([
+    cancelProbe(),
+    async () => { await new Promise(resolve => setTimeout(resolve, 10)); return { ok: true, id: 'win' }; },
+    cancelProbe(),
+    cancelProbe(),
+  ], { concurrency: 4, attemptTimeoutMs: 2000, budgetMs: 2000 });
+  eq(first.winner && first.winner.value.id, 'win', 'first answer wins');
+
+  const hanging = signal => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  });
+  const budget = await runProbePool([hanging, hanging, hanging, hanging],
+    { concurrency: 4, attemptTimeoutMs: 2000, budgetMs: 40 });
+  ok(budget.timedOut, 'overall budget is enforced');
+  ok(budget.results.every(item => item && item.ok === false), 'probes fail on budget');
+
+  let active = 0;
+  let peak = 0;
+  const slow = async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active -= 1;
+    return { ok: false };
+  };
+  const parallel = await runProbePool(Array.from({ length: 8 }, () => slow),
+    { concurrency: 4, attemptTimeoutMs: 1000, budgetMs: 2000 });
+  eq(parallel.results.filter(item => item && item.ok === false).length, 8);
+  ok(peak <= 4, `parallelism is capped (peak ${peak})`);
+  passed += 4;
+} catch (error) {
+  failures.push(`probe pool: ${error.message}`);
+}
+
+// Async check: a private exit IP is rejected, and exhausting every candidate
+// reports all_servers_dead.
+try {
+  const { installMock } = await import('./mock-chrome.mjs');
+  const engine = await import('../src/core/engine.js');
+
+  installMock({ proxiedIp: '172.31.252.5' });
+  await engine.importServers('10.0.0.1:8080');
+  await engine.setSelection('10.0.0.1:8080');
+  const privateRun = await engine.connect();
+  ok(!privateRun.ok, 'a private exit IP must not connect');
+  eq(privateRun.error, 'private_exit_ip');
+  ok(String(privateRun.message).includes('внутренний адрес'), 'private exit message is clear');
+
+  installMock({ reachable: false });
+  await engine.importServers('10.0.0.1:8080\n10.9.0.2:8080');
+  const deadRun = await engine.connect();
+  ok(!deadRun.ok, 'all-dead connect fails');
+  eq(deadRun.error, 'all_servers_dead');
+  ok(String(deadRun.message).includes('Ни один сервер'), 'all-dead message is clear');
+  passed += 2;
+} catch (error) {
+  failures.push(`engine unified scenarios: ${error.message}`);
 }
 
 if (failures.length > 0) {

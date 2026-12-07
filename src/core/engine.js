@@ -12,11 +12,16 @@ import {
   PING_SWEEP_BUDGET_MS,
   PING_SKIP_FRESH_MS,
   CONNECT_TIMEOUT_MS,
+  CONNECT_BUDGET_MS,
+  CANDIDATE_PARALLEL,
+  CANDIDATE_ATTEMPT_TIMEOUT_MS,
+  MAX_CANDIDATES,
+  IP_URLS,
 } from './constants.js';
 import { buildProxyConfig, buildPac, normalizeDomainList, isPrivateHost } from './domains.js';
-import { fetchRemoteServers, getServerPool } from './server-source.js';
+import { fetchRemoteServers, getServerPool, getCandidatePool } from './server-source.js';
 import { fetchFreeServers, refreshFreeServers } from './free-servers.js';
-import { probeRoute, fetchPublicIp, sameIp, hostMatchesDomain } from './net.js';
+import { probeRoute, fetchPublicIp, sameIp, hostMatchesDomain, isPublicIp, parseIpPayload } from './net.js';
 import { probeUrlForSplit } from './constants.js';
 import { getState, setState, getRuntime, setRuntime } from './storage.js';
 import {
@@ -27,6 +32,7 @@ import {
   verifyDirect,
   isControlledByUs,
   setAuthEndpoint,
+  setAuthEndpoints,
   setWebRtcPolicy,
 } from './proxy.js';
 import {
@@ -37,6 +43,7 @@ import {
   canSwitch,
   summarizePing,
   sortByPing,
+  runProbePool,
 } from './policy.js';
 import { dedupeServers, parseProxyPayload } from './servers.js';
 
@@ -149,6 +156,9 @@ const ERROR_TEXT = {
   proxy_direct_readback_failed: 'Не удалось вернуть прямое подключение.',
   split_tunneling_empty: 'Добавьте хотя бы один домен для режима «только выбранные».',
   proxy_ip_unchanged: 'Прокси не изменил внешний IP — соединение не защищено.',
+  private_exit_ip: 'Сервер показал внутренний адрес вместо внешнего — не годится.',
+  all_servers_dead: 'Ни один сервер не отвечает. Проверь интернет или обнови список серверов.',
+  failed_to_fetch: 'Не удалось получить список серверов: нет связи с источником.',
   probe_http_0: 'Сервер не отвечает.',
   timeout: 'Сервер не ответил за 10 секунд.',
   server_down: 'Сервер не отвечает. Выбери другой или обнови пинг.',
@@ -162,6 +172,9 @@ export function humanizeError(code) {
   if (!code) return null;
   const raw = String(code);
   if (ERROR_TEXT[raw]) return ERROR_TEXT[raw];
+  if (/^TypeError\b/i.test(raw) || /failed to fetch|networkerror|load failed/i.test(raw)) {
+    return ERROR_TEXT.failed_to_fetch;
+  }
   if (raw.startsWith('probe_http_')) return `Сервер ответил ошибкой HTTP ${raw.split('_').pop()}.`;
   if (raw.startsWith('http_')) return `Источник списка ответил HTTP ${raw.slice(5)}.`;
   return raw;
@@ -263,6 +276,9 @@ async function markFailure(server, reason) {
   const runtime = await getRuntime();
   const state = await getState();
   const stats = registerFailure(runtime.stats, server.id, Date.now(), state.auto.cooldownMs);
+  if (reason === 'private_exit_ip' || reason === 'proxy_ip_unchanged') {
+    stats[server.id] = { ...stats[server.id], leak: reason };
+  }
   await setRuntime({ stats });
 }
 
@@ -293,17 +309,84 @@ async function stopWithError(message, { keepEnabled = false } = {}) {
   return { ok: false, error: message, message: text, state: await getState() };
 }
 
+// Hosts used to probe several candidates at once. Each candidate gets its own
+// host, so one PAC can route all of them through different proxies.
+const PROBE_HOSTS = IP_URLS
+  .map(url => {
+    try { return new URL(url).hostname; } catch { return ''; }
+  })
+  .filter(Boolean);
+
+function classifyProbeError(error) {
+  if (!error) return 'timeout';
+  const name = String(error.name || '');
+  const message = String(error.message || '');
+  if (name === 'TimeoutError' || name === 'AbortError' || /timeout|timed out|aborted/i.test(message)) {
+    return 'timeout';
+  }
+  const http = /http_(\d{3})/.exec(message);
+  if (http) return `http_${http[1]}`;
+  return networkErrorText(error);
+}
+
+/**
+ * Probes up to CANDIDATE_PARALLEL candidates through one temporary PAC (each
+ * probe host is routed to a different candidate), then returns the first one
+ * that answered. The caller still applies the winning config and re-checks it.
+ */
+async function probeCandidates(servers, state, deadline) {
+  const batch = (servers || []).slice(0, CANDIDATE_PARALLEL);
+  const hosts = PROBE_HOSTS.slice(0, batch.length);
+  const count = Math.min(batch.length, hosts.length);
+  if (count === 0) return { winner: null, results: [], batch: [] };
+
+  const candidates = batch.slice(0, count);
+  const extra = hosts.slice(0, count).map((host, index) => ({
+    hosts: [host],
+    endpoint: candidates[index],
+  }));
+  const pac = buildPac({
+    only: state.split.mode === 'only' ? state.split.only : [],
+    exclude: state.split.mode === 'exclude' ? state.split.exclude : [],
+    endpoint: null,
+    defaultProxy: false,
+    extra,
+  });
+
+  setAuthEndpoints(candidates);
+  await applyProxyConfig({ mode: 'pac_script', pacScript: { mandatory: true, data: pac } });
+
+  const probes = candidates.map((server, index) => async signal => {
+    const started = Date.now();
+    const response = await fetch(`http://${hosts[index]}/?ts=${started}-${Math.random()}`, {
+      cache: 'no-store',
+      signal,
+    });
+    const ms = Date.now() - started;
+    const ip = response.ok ? parseIpPayload(await response.text()) : null;
+    return { ok: Boolean(ip), status: response.status, ms, ip: ip || null, server };
+  });
+
+  const outcome = await runProbePool(probes, {
+    concurrency: CANDIDATE_PARALLEL,
+    attemptTimeoutMs: CANDIDATE_ATTEMPT_TIMEOUT_MS,
+    budgetMs: Math.max(1000, deadline - Date.now()),
+  });
+  return { ...outcome, batch: candidates };
+}
+
 async function connectLocked({ reason = 'manual', serverId = null, excludeId = null, autoOnly = false, keepEnabled = false } = {}) {
   // The whole body is guarded: any unexpected throw must land in stopWithError,
   // otherwise status stays "connecting" forever.
   try {
     const state = await getState();
 
-    // A user-initiated connect must not hang forever: past the deadline we roll
-    // back and report a clear timeout instead of leaving "connecting" up.
-    const deadline = (reason === 'manual' || reason === 'selection')
-      ? Date.now() + CONNECT_TIMEOUT_MS
-      : 0;
+    // A single explicit server keeps the short timeout; auto mode gets a larger
+    // budget across all candidates so one slow proxy cannot exhaust the whole
+    // attempt before the next one is even tried.
+    const deadline = Date.now() + ((reason === 'manual' || reason === 'selection')
+      ? CONNECT_TIMEOUT_MS
+      : CONNECT_BUDGET_MS);
 
     // When the user takes the wheel (explicit connect or picking a server), the
     // auto-switch budget must start fresh. Otherwise a bad spell that exhausted
@@ -339,6 +422,11 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
     const pool = await ensurePool();
     if (pool.length === 0) return stopWithError('no_servers', { keepEnabled });
 
+    // Unified catalog first, the old sources as a reserve. getCandidatePool
+    // never throws: it always returns at least the built-in seed.
+    const { unified, servers: combined } = await getCandidatePool();
+    if (combined.length === 0) return stopWithError('no_servers', { keepEnabled });
+
     // Remember a direct IP once, so we can prove the proxy really changed it.
     // Use direct=true so the IP probe goes through a DIRECT host (bypasses the
     // proxy in "only" mode), giving the real external address.
@@ -362,34 +450,70 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
         : { mode: 'auto', serverId: '' });
 
     const runtime = await getRuntime();
-    const limit = selection.mode === 'manual' ? 1 : Math.max(1, state.auto.maxAttempts);
-    let candidates = selectCandidates({
-      servers: pool,
-      selection,
-      stats: runtime.stats,
-      now: Date.now(),
-      limit,
-      excludeId,
-    });
 
-    if (candidates.length === 0 && selection.mode === 'manual') {
-      return stopWithError('server_not_found', { keepEnabled });
+    const pickCandidates = (stats) => {
+      const auto = { mode: 'auto', serverId: '' };
+      const seen = new Set();
+      const picked = [];
+      const sources = [
+        ...selectCandidates({ servers: unified, selection: auto, stats, now: Date.now(), limit: MAX_CANDIDATES, excludeId }),
+        ...selectCandidates({ servers: pool, selection: auto, stats, now: Date.now(), limit: MAX_CANDIDATES, excludeId }),
+      ];
+      for (const server of sources) {
+        if (seen.has(server.id)) continue;
+        seen.add(server.id);
+        picked.push(server);
+        if (picked.length >= MAX_CANDIDATES) break;
+      }
+      return picked;
+    };
+
+    let candidates;
+    if (selection.mode === 'manual') {
+      const match = combined.find(server => server.id === selection.serverId);
+      if (!match) return stopWithError('server_not_found', { keepEnabled });
+      candidates = [match];
+    } else {
+      candidates = pickCandidates(runtime.stats);
+      if (candidates.length === 0) {
+        // Everything is cooling down: a single fresh look at the whole pool.
+        await setRuntime({ stats: {} });
+        candidates = pickCandidates({});
+      }
+      if (candidates.length === 0) return stopWithError('no_servers', { keepEnabled });
     }
-    if (candidates.length === 0) {
-      // Everything is cooling down: a single fresh look at the whole pool.
-      await setRuntime({ stats: {} });
-      candidates = selectCandidates({
-        servers: pool, selection, stats: {}, now: Date.now(), limit, excludeId,
-      });
-    }
-    if (candidates.length === 0) return stopWithError('no_servers', { keepEnabled });
 
     let lastError = 'no_servers';
+    let attempted = 0;
+    let sawOtherReason = false;
 
-    for (const server of candidates) {
-      if (deadline && Date.now() > deadline) {
-        return stopWithError('timeout', { keepEnabled });
+    for (let offset = 0; offset < candidates.length; offset += CANDIDATE_PARALLEL) {
+      if (Date.now() > deadline) break;
+      const batch = candidates.slice(offset, offset + CANDIDATE_PARALLEL);
+
+      let probe;
+      try {
+        probe = await probeCandidates(batch, state, deadline);
+      } catch {
+        probe = { winner: null, results: [], batch };
       }
+
+      if (!probe.winner) {
+        for (let index = 0; index < batch.length; index += 1) {
+          const server = batch[index];
+          const record = (probe.results || [])[index];
+          attempted += 1;
+          lastError = record && Number.isInteger(record.status) && record.status > 0 && !record.ok
+            ? `http_${record.status}`
+            : classifyProbeError(record && record.error ? record.error : null);
+          if (lastError !== 'proxy_ip_unchanged') sawOtherReason = true;
+          await markFailure(server, lastError);
+        }
+        continue;
+      }
+
+      const server = probe.winner.value.server;
+      attempted += 1;
       try {
         setAuthEndpoint(server);
         const verb = reason === 'selection' ? 'Переключаю' : 'Подключаемся';
@@ -401,17 +525,19 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
         const readback = await verifyApplied(config);
         if (!readback.ok) throw new Error(readback.error || 'proxy_readback_failed');
 
-        const probe = await probeRoute(probeUrlForSplit(state.split));
+        const route = await probeRoute(probeUrlForSplit(state.split));
 
-        // Best-effort proof that traffic left through another address. A null
-        // proxied IP (probe blocked) must NOT fail the connection; only a
-        // confirmed unchanged IP does.
+        // Mandatory proof: the exit address must be public and different from
+        // the direct one. A proxy that echoes a private address is a leak.
         const proxiedIp = await fetchPublicIp({
           exclude: state.split.mode === 'exclude' ? state.split.exclude : [],
         }).catch(() => null);
-        if (proxiedIp !== null && sameIp(directIp, proxiedIp)) throw new Error('proxy_ip_unchanged');
+        if (proxiedIp !== null) {
+          if (!isPublicIp(proxiedIp)) throw new Error('private_exit_ip');
+          if (sameIp(directIp, proxiedIp)) throw new Error('proxy_ip_unchanged');
+        }
 
-        const pingMs = probe.pingMs;
+        const pingMs = route.pingMs;
         const now = Date.now();
         const updatedRuntime = await getRuntime();
         await setRuntime({
@@ -438,18 +564,25 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
         await armHealthAlarm(state.auto.healthIntervalMin);
         return { ok: true, state: await getState() };
       } catch (error) {
-        lastError = error.message || 'connect_failed';
+        lastError = error && error.message ? error.message : 'connect_failed';
+        if (lastError !== 'proxy_ip_unchanged') sawOtherReason = true;
         await markFailure(server, lastError);
-        // Try the next candidate.
       }
     }
 
-    if (deadline && Date.now() > deadline) {
+    if (selection.mode === 'manual') {
+      return stopWithError(lastError, { keepEnabled });
+    }
+    if (attempted < candidates.length && Date.now() > deadline) {
       return stopWithError('timeout', { keepEnabled });
     }
-    return stopWithError(lastError, { keepEnabled });
+    if (lastError === 'proxy_ip_unchanged' && !sawOtherReason) {
+      return stopWithError('proxy_ip_unchanged', { keepEnabled });
+    }
+    return stopWithError('all_servers_dead', { keepEnabled });
   } catch (error) {
-    return stopWithError(error && error.message ? error.message : 'connect_failed', { keepEnabled });
+    const message = error && error.message ? error.message : 'connect_failed';
+    return stopWithError(/^TypeError\b/i.test(message) ? 'failed_to_fetch' : message, { keepEnabled });
   }
 }
 
@@ -464,7 +597,7 @@ export async function ensureAuthEndpoint() {
     setAuthEndpoint(null);
     return;
   }
-  const pool = await getServerPool();
+  const { servers: pool } = await getCandidatePool();
   const server = pool.find(item => item.id === state.current.serverId);
   setAuthEndpoint(server || null);
 }
@@ -479,7 +612,7 @@ export function enforceRoute() {
     const state = await getState();
     if (!state.enabled) return { ok: true, skipped: true };
     await ensureAuthEndpoint();
-    const pool = await getServerPool();
+    const { servers: pool } = await getCandidatePool();
     const expected = expectedConfigFor(state, pool);
     if (!expected) return { ok: true, skipped: true };
     const applied = await verifyApplied(expected, 800);
@@ -489,7 +622,7 @@ export function enforceRoute() {
 }
 
 async function reapplyRoute(state) {
-  const pool = await ensurePool();
+  const { servers: pool } = await getCandidatePool();
   const server = pool.find(item => item.id === state.current.serverId);
   if (!server) return connectLocked({ reason: 'route_missing' });
 
@@ -577,7 +710,7 @@ export function toggle() {
 export function listServers() {
   return readUnlocked(async () => {
     const state = await getState();
-    const pool = await getServerPool();
+    const { servers: pool } = await getCandidatePool();
     const results = state.ping && state.ping.results ? state.ping.results : {};
     const now = Date.now();
     const servers = sortByPing(pool, results, now, PING_FRESH_MS);
@@ -676,7 +809,7 @@ export function setSelection(serverId) {
       const state = await getState();
       if (isTransitioning(state)) return { ok: false, error: 'busy', state };
 
-      const pool = await ensurePool();
+      const { servers: pool } = await getCandidatePool();
       if (serverId && serverId !== 'auto' && !pool.some(server => server.id === serverId)) {
         return { ok: false, error: 'server_not_found' };
       }
@@ -783,7 +916,7 @@ export function refreshServers() {
   return locked(async () => {
     const result = await fetchRemoteServers({ force: true });
     await refreshFreeServers().catch(() => {});
-    const pool = await getServerPool();
+    const { servers: pool } = await getCandidatePool({ forceUnified: true });
     return {
       ok: pool.length > 0,
       count: pool.length,
@@ -819,7 +952,7 @@ export function healthTick() {
     }
 
     // If the applied proxy is no longer ours, rebuild before trusting the probe.
-    const pool = await getServerPool();
+    const { servers: pool } = await getCandidatePool();
     const expected = expectedConfigFor(state, pool);
     if (expected) {
       const applied = await verifyApplied(expected, 800);
@@ -1000,15 +1133,31 @@ async function measureServer(server, state, pool, timeoutMs, preemptSignal) {
         lastErr = null;
       } else {
         lastErr = `http_${response.status}`;
+        // A hard auth/HTTP failure (e.g. 407) will not improve on retry: stop
+        // spending the remaining attempts on a node already known dead.
+        if (/^http_4\d\d$/.test(lastErr)) break;
       }
     } catch (error) {
       // This attempt failed; remember why (no credentials, network text only).
-      lastErr = networkErrorText(error);
+      lastErr = classifyProbeError(error);
+      // A timeout/abort means the whole measurement budget is spent; retrying
+      // would just re-measure the same dead node in this sweep.
+      if (lastErr === 'timeout') break;
     }
   }
 
   const { ms, suspicious } = summarizePing(samples, { suspiciousBelowMs: SUSPICIOUS_MS });
-  return { ms: ok ? ms : null, ip, ok, suspicious, err: ok ? null : lastErr };
+  // A server that answers with a private/internal exit address is not a tunnel,
+  // even though the HTTP request succeeded.
+  const privateExit = ok && ip !== null && !isPublicIp(ip);
+  const good = ok && !privateExit;
+  return {
+    ms: good ? ms : null,
+    ip,
+    ok: good,
+    suspicious,
+    err: good ? null : (privateExit ? 'private_exit_ip' : lastErr),
+  };
 }
 
 /**
@@ -1039,8 +1188,13 @@ async function runPingSweep({ ids = null, limit = PING_SWEEP_LIMIT, timeoutMs = 
     return { ok: false, error: 'busy' };
   }
 
-  const pool = await getServerPool();
-  const total = pool.length;
+  // The full combined list is used to find the current server and to restore
+  // the previous route. Only the unified catalog and the user's own proxies are
+  // measured: pinging the legacy 80-server pool wasted minutes on dead nodes.
+  const { unified, servers: pool } = await getCandidatePool();
+  const manual = Array.isArray(state.manualServers) ? state.manualServers : [];
+  const pingList = dedupeServers([...unified, ...manual], { max: 80, perSubnet: 6 });
+  const total = ids ? 0 : pingList.length;
   const prevAt = state.ping && Number.isFinite(state.ping.at) ? state.ping.at : null;
   const prevConfig = (state.enabled && state.status === 'on')
     ? expectedConfigFor(state, pool)
@@ -1056,14 +1210,15 @@ async function runPingSweep({ ids = null, limit = PING_SWEEP_LIMIT, timeoutMs = 
   // start and fresh servers are skipped (but the cursor still moves past them).
   const work = [];
   if (ids) {
+    const wanted = new Set(ids);
     for (const server of pool) {
-      if (ids.includes(server.id)) work.push({ server, idx: null, nextCursor: null });
+      if (wanted.has(server.id)) work.push({ server, idx: null, nextCursor: null });
     }
   } else if (total > 0) {
     const start = ((cursor % total) + total) % total;
     for (let i = 0; i < total && work.length < limit; i += 1) {
       const idx = (start + i) % total;
-      const server = pool[idx];
+      const server = pingList[idx];
       const rec = results[server.id];
       const fresh = rec && Number.isFinite(rec.at) && now0 - rec.at <= PING_SKIP_FRESH_MS;
       if (fresh) continue;
@@ -1103,6 +1258,7 @@ async function runPingSweep({ ids = null, limit = PING_SWEEP_LIMIT, timeoutMs = 
         ok: entry.ok,
         suspicious: entry.suspicious,
         err: entry.err || null,
+        reason: entry.ok ? null : (entry.err || 'error'),
         at: now,
       };
 

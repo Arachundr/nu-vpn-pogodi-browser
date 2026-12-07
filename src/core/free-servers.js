@@ -198,6 +198,16 @@ export async function peekFreeServers() {
   return [];
 }
 
+/**
+ * Requests one catalog session by key, reusing the same install id and request
+ * shape as the free-server flow. Used to attach Basic credentials to the
+ * unified catalog's needs_auth nodes. Returns null on any failure.
+ */
+export async function requestSessionForKey(key) {
+  const installId = await getInstallId();
+  return requestSession(key, installId);
+}
+
 /** Force a fresh fetch of the free sessions. */
 export function refreshFreeServers() {
   return fetchFreeServers({ force: true });

@@ -53,6 +53,8 @@ export function normalizeServer(input) {
     ...(username ? { username, password } : {}),
     ...(pingMs !== null ? { pingMs } : {}),
     ...(source ? { source } : {}),
+    ...(input.needsAuth === true ? { needsAuth: true } : {}),
+    ...(typeof input.status === 'string' ? { status: input.status } : {}),
     ...(pinned ? { pinned: true } : {}),
   };
 }

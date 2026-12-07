@@ -115,6 +115,41 @@ export function summarizePing(samples, { suspiciousBelowMs = 10, outlierFactor =
 }
 
 /**
+ * A server counts as available only when its last real measurement is fresh,
+ * came back OK with a positive ping and has no recorded error. Everything else
+ * (no data, timeout, HTTP 4xx, suspicious, stale) is "unavailable" and stays
+ * behind the collapsed toggle instead of cluttering the default list.
+ */
+export function isServerAvailable(record, now = Date.now(), freshMs = 10 * 60 * 1000) {
+  const rec = record && typeof record === 'object' ? record : null;
+  if (!rec) return false;
+  if (!Number.isFinite(rec.at) || now - rec.at > freshMs) return false;
+  if (rec.ok !== true || rec.suspicious === true) return false;
+  if (!Number.isFinite(rec.ms) || rec.ms <= 0) return false;
+  if (rec.err || rec.reason) return false;
+  return true;
+}
+
+/**
+ * Splits a server list into what the popup shows by default and what is hidden
+ * under "Показать недоступные". Visible servers are sorted fastest first; the
+ * hidden group keeps the incoming order (so its reasons stay predictable).
+ */
+export function splitByAvailability(servers, results, now = Date.now(), freshMs = 10 * 60 * 1000) {
+  const list = Array.isArray(servers) ? servers : [];
+  const res = results && typeof results === 'object' ? results : {};
+  const visible = [];
+  const hidden = [];
+  for (const server of list) {
+    const rec = res[server.id];
+    if (isServerAvailable(rec, now, freshMs)) visible.push({ server, ms: rec.ms });
+    else hidden.push(server);
+  }
+  visible.sort((a, b) => a.ms - b.ms);
+  return { visible: visible.map(item => item.server), hidden };
+}
+
+/**
  * Orders servers for the UI by fresh ping: servers with a usable (fresh, ok,
  * not suspicious) measurement come first, fastest first; everything else keeps
  * its original order at the end. A server without data never overtakes one
@@ -136,6 +171,70 @@ export function sortByPing(servers, results, now = Date.now(), freshMs = 10 * 60
       return a.index - b.index;
     })
     .map(item => item.server);
+}
+
+/**
+ * Runs probe functions through a small Promise pool. Each probe gets an
+ * AbortSignal that fires after `attemptTimeoutMs`; the first successful answer
+ * aborts the rest. The whole batch also respects `budgetMs`.
+ *
+ * A probe returns { ok, ... }; anything that throws is recorded as a failure.
+ * Never rejects.
+ */
+export async function runProbePool(probes, {
+  concurrency = 4,
+  attemptTimeoutMs = 5000,
+  budgetMs = 40000,
+  now = () => Date.now(),
+} = {}) {
+  const list = Array.isArray(probes) ? probes : [];
+  const started = now();
+  const deadline = started + Math.max(0, Number(budgetMs) || 0);
+  const results = new Array(list.length).fill(undefined);
+  const controllers = new Set();
+  let winner = null;
+  let next = 0;
+
+  async function runOne(index) {
+    const remaining = deadline - now();
+    if (remaining <= 0) return;
+    const controller = new AbortController();
+    controllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), Math.min(attemptTimeoutMs, remaining));
+    try {
+      const value = await list[index](controller.signal);
+      results[index] = value;
+      if (value && value.ok === true && !winner) {
+        winner = { index, value };
+        for (const active of controllers) active.abort();
+      }
+    } catch (error) {
+      results[index] = { ok: false, error: error && error.message ? error.message : 'error' };
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(controller);
+    }
+  }
+
+  async function worker() {
+    while (!winner && next < list.length) {
+      const index = next;
+      next += 1;
+      await runOne(index);
+    }
+  }
+
+  await Promise.all(Array.from(
+    { length: Math.min(Math.max(1, concurrency), list.length) },
+    worker,
+  ));
+
+  return {
+    winner,
+    results,
+    timedOut: !winner && now() >= deadline,
+    elapsedMs: now() - started,
+  };
 }
 
 /**

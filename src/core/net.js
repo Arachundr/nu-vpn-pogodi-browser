@@ -45,7 +45,7 @@ export async function probeRoute(probeUrl = null) {
   return { ok: true, pingMs };
 }
 
-function parseIpPayload(text) {
+export function parseIpPayload(text) {
   const trimmed = String(text || '').trim();
   if (!trimmed) return null;
   try {
@@ -109,4 +109,23 @@ export async function fetchPublicIp({ direct = false, exclude = [] } = {}) {
 
 export function sameIp(a, b) {
   return Boolean(a && b && String(a).trim() === String(b).trim());
+}
+
+/**
+ * True only for a public IPv4 address. A proxy that reports a private/internal
+ * address (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, 0/8) is not carrying
+ * traffic to the outside world, even though the HTTP request succeeded.
+ */
+export function isPublicIp(value) {
+  const text = String(value || '').trim();
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  if (parts.some(part => part < 0 || part > 255)) return false;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 169 && b === 254) return false;
+  return true;
 }

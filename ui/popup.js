@@ -4,8 +4,11 @@
 
 import { mountHare } from './hare.js';
 import { normalizeDomain } from '../src/core/domains.js';
+import { splitByAvailability } from '../src/core/policy.js';
 
 const PING_FRESH_MS = 10 * 60 * 1000;
+// Ping above this is shown with the word "медленный", never colour alone.
+const SLOW_PING_MS = 3000;
 
 function send(type, payload = {}) {
   return new Promise(resolve => {
@@ -69,6 +72,7 @@ let tabRoute = 'unknown';
 let banner = null;
 let lastStatus = null;
 let autoPingSent = false;
+let showUnavailable = false;
 
 const pending = { power: false, switch: null, ping: false, apply: false };
 let applyAgain = false;
@@ -102,7 +106,7 @@ function setChip(node, text, stateKey) {
 function formatPing(ms) {
   const value = Number(ms);
   if (!Number.isFinite(value) || value <= 0) return '';
-  return value >= 1000 ? `${(value / 1000).toFixed(1)} с` : `${Math.round(value)} мс`;
+  return `${Math.round(value)} мс`;
 }
 
 function hhmm(timestamp) {
@@ -271,21 +275,53 @@ function renderSites() {
 function pingInfo(server) {
   const results = state && state.ping && state.ping.results;
   const rec = results ? results[server.id] : null;
-  if (rec && Number.isFinite(rec.at) && Date.now() - rec.at <= PING_FRESH_MS) {
-    return { ms: rec.ms, ip: rec.ip, ok: rec.ok, suspicious: rec.suspicious, fresh: true };
+  if (rec && Number.isFinite(rec.at)) {
+    return {
+      ms: rec.ms,
+      ip: rec.ip,
+      ok: rec.ok,
+      suspicious: rec.suspicious,
+      reason: rec.reason || rec.err || null,
+      at: rec.at,
+      fresh: Date.now() - rec.at <= PING_FRESH_MS,
+    };
   }
-  return { ms: null, ip: null, ok: false, suspicious: false, fresh: false };
+  return { ms: null, ip: null, ok: false, suspicious: false, reason: null, at: null, fresh: false };
+}
+
+function reasonText(info) {
+  if (!info.reason) return info.fresh ? 'не удалось измерить' : 'замер не выполнялся';
+  if (info.reason === 'timeout') return 'таймаут';
+  if (info.reason === 'private_exit_ip') return 'внутренний IP';
+  if (info.reason.startsWith('http_')) return `HTTP ${info.reason.slice(5)}`;
+  return 'ошибка сети';
+}
+
+// Reason for a hidden (unavailable) row, with an explicit "no data" case.
+function unavailableReason(info) {
+  if (!Number.isFinite(info.at)) return 'нет данных';
+  if (info.reason) return reasonText(info);
+  if (info.suspicious) return 'подозрительный ответ';
+  if (!info.ok) return 'ошибка';
+  return info.fresh ? 'недоступен' : 'замер устарел';
 }
 
 function pingBadge(info) {
-  if (!info.fresh || !Number.isFinite(info.ms) || info.ms <= 0) return { cls: 'dead', text: '— мс' };
-  if (info.suspicious) return { cls: 'dead', text: 'н/д' };
-  if (!info.ok) return { cls: 'dead', text: 'н/д' };
+  if (!info.fresh) {
+    const when = Number.isFinite(info.at) ? ` · ${hhmm(info.at)}` : '';
+    return { cls: 'dead', text: 'нет данных', title: `Замер не выполнялся или устарел${when}` };
+  }
+  if (!info.ok || !Number.isFinite(info.ms) || info.ms <= 0) {
+    const reason = reasonText(info);
+    return { cls: 'dead', text: reason, title: `${reason} · ${hhmm(info.at)}` };
+  }
+  if (info.suspicious) return { cls: 'dead', text: 'н/д', title: 'Подозрительно быстрый ответ' };
   const cls = info.ms < 300 ? 'fast' : info.ms < 1000 ? 'mid' : 'slow';
-  return { cls, text: formatPing(info.ms) };
+  const text = `${formatPing(info.ms)}${info.ms > SLOW_PING_MS ? ' · медленный' : ''}`;
+  return { cls, text, title: `Замер: ${hhmm(info.at)}` };
 }
 
-function serverRow(server, selected, busy) {
+function serverRow(server, selected, busy, detail = false) {
   const switching = pending.switch === server.id;
   const row = document.createElement('button');
   row.type = 'button';
@@ -321,6 +357,14 @@ function serverRow(server, selected, busy) {
     main.append(ip);
   }
 
+  if (detail) {
+    const meta = document.createElement('span');
+    meta.className = 'srv-meta';
+    const when = Number.isFinite(info.at) ? hhmm(info.at) : '—';
+    meta.textContent = `${unavailableReason(info)} · замер ${when}`;
+    main.append(meta);
+  }
+
   const badge = document.createElement('span');
   if (switching) {
     badge.className = 'ping-badge switch';
@@ -329,6 +373,7 @@ function serverRow(server, selected, busy) {
     const mark = pingBadge(info);
     badge.className = `ping-badge ${mark.cls}`;
     badge.textContent = mark.text;
+    if (mark.title) badge.title = mark.title;
   }
 
   row.append(main, badge);
@@ -351,8 +396,41 @@ function renderServers() {
     el.serverList.append(empty);
     return;
   }
-  for (const server of servers) {
+
+  // Default view: only measured, error-free servers. The rest (no data,
+  // timeout, HTTP 407, stale) is available under the toggle below.
+  const results = state && state.ping && state.ping.results ? state.ping.results : {};
+  const { visible, hidden } = splitByAvailability(servers, results, Date.now(), PING_FRESH_MS);
+
+  if (visible.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = 'Нет проверенных рабочих серверов. Нажмите «Обновить пинг сейчас».';
+    el.serverList.append(empty);
+  }
+  for (const server of visible) {
     el.serverList.append(serverRow(server, server.id === selectedId, busy));
+  }
+
+  if (hidden.length > 0) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'unavailable-toggle';
+    toggle.setAttribute('aria-expanded', String(showUnavailable));
+    toggle.textContent = showUnavailable
+      ? 'Скрыть недоступные'
+      : `Показать недоступные (${hidden.length})`;
+    toggle.addEventListener('click', () => {
+      showUnavailable = !showUnavailable;
+      renderServers();
+    });
+    el.serverList.append(toggle);
+
+    if (showUnavailable) {
+      for (const server of hidden) {
+        el.serverList.append(serverRow(server, server.id === selectedId, busy, true));
+      }
+    }
   }
 }
 
@@ -450,9 +528,9 @@ function armPowerTimeout() {
     if (!pending.power) return;
     pending.power = false;
     stuckPower = true;
-    uiError = 'Сервер не ответил за 10 секунд.';
+    uiError = 'Сервер не ответил. Проверь соединение или обнови список серверов.';
     render();
-  }, 10000);
+  }, 45000);
 }
 
 async function toggle() {

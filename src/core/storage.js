@@ -143,6 +143,8 @@ export async function resetAll() {
     KEYS.servers,
     'freeCache',
     'installId',
+    'unifiedCache',
+    'bunnyCreds',
     ...Object.keys(LEGACY_KEYS),
   ]);
 }

@@ -37,6 +37,16 @@ export const PING_SKIP_FRESH_MS = 5 * 60 * 1000;
 // A user-initiated connect that does not finish in time is rolled back.
 export const CONNECT_TIMEOUT_MS = 10000;
 
+// Auto-connect budget across all candidates. A single explicit server keeps the
+// shorter CONNECT_TIMEOUT_MS above.
+export const CONNECT_BUDGET_MS = 40000;
+
+// Candidate probing: a few servers are probed at once, each with its own
+// attempt timeout, and the first answer wins.
+export const CANDIDATE_PARALLEL = 4;
+export const CANDIDATE_ATTEMPT_TIMEOUT_MS = 5000;
+export const MAX_CANDIDATES = 12;
+
 // Hosts that must never leave the machine, in addition to private ranges.
 // Chrome understands <local>, hostnames and CIDR entries in bypassList.
 export const BASE_BYPASS = Object.freeze([

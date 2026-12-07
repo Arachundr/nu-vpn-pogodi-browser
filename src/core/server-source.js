@@ -7,6 +7,7 @@ import { seedServerList } from './seed.js';
 import { peekFreeServers } from './free-servers.js';
 import { getServersCache, getState, getRuntime, setServersCache } from './storage.js';
 import { sortServers } from './policy.js';
+import { fetchUnified } from './unified.js';
 
 const CONFIG_URL = 'servers.json';
 const DEFAULT_CONFIG = {
@@ -86,4 +87,37 @@ export async function getServerPool() {
 
 export function resetServerSourceCache() {
   configPromise = null;
+}
+
+/**
+ * The unified catalog first (it is already verified and sorted), then the old
+ * local pool as a reserve. Credentials from a matching old server are carried
+ * over, because the catalog only says needs_auth, not the login itself.
+ * Never throws: fetchUnified always returns at least its seed list.
+ */
+export async function getCandidatePool({ forceUnified = false } = {}) {
+  const pool = await getServerPool();
+  let unified = [];
+  try {
+    unified = (await fetchUnified({ force: forceUnified })).servers;
+  } catch {
+    unified = [];
+  }
+
+  const byId = new Map(pool.map(server => [server.id, server]));
+  const seen = new Set();
+  const merged = [];
+  for (const server of unified) {
+    const match = byId.get(server.id);
+    merged.push(match && (match.username || match.password)
+      ? { ...server, username: match.username, password: match.password }
+      : server);
+    seen.add(server.id);
+  }
+  for (const server of pool) {
+    if (seen.has(server.id)) continue;
+    seen.add(server.id);
+    merged.push(server);
+  }
+  return { unified, servers: merged };
 }

@@ -113,34 +113,44 @@ export async function verifyDirect(timeoutMs = READBACK_TIMEOUT_MS) {
 
 // ---- Proxy authentication -------------------------------------------------
 
-let authEndpoint = null;
+let authEndpoints = [];
+
+function normalizeEndpoint(endpoint) {
+  if (!endpoint) return null;
+  const host = String(endpoint.host || '').toLowerCase();
+  const port = Number(endpoint.port);
+  if (!host || !Number.isFinite(port)) return null;
+  return { host, port, username: endpoint.username || '', password: endpoint.password || '' };
+}
 
 export function setAuthEndpoint(endpoint) {
-  authEndpoint = endpoint
-    ? { host: String(endpoint.host || '').toLowerCase(), port: Number(endpoint.port), username: endpoint.username || '', password: endpoint.password || '' }
-    : null;
+  const normalized = normalizeEndpoint(endpoint);
+  authEndpoints = normalized ? [normalized] : [];
+}
+
+/** Registers several endpoints at once, e.g. while probing a whole batch. */
+export function setAuthEndpoints(endpoints) {
+  authEndpoints = (Array.isArray(endpoints) ? endpoints : [])
+    .map(normalizeEndpoint)
+    .filter(Boolean);
 }
 
 export function handleAuthRequired(details, callback) {
   try {
-    if (!details || details.isProxy !== true || !authEndpoint) {
+    if (!details || details.isProxy !== true || authEndpoints.length === 0) {
       callback({});
       return;
     }
     const challenger = details.challenger || {};
     const host = String(challenger.host || '').toLowerCase();
     const port = Number(challenger.port || 0);
-    const hostMatches = !host || host === authEndpoint.host;
-    const portMatches = !port || port === authEndpoint.port;
-    if (!hostMatches || !portMatches) {
+    const endpoint = authEndpoints.find(item =>
+      (!host || host === item.host) && (!port || port === item.port));
+    if (!endpoint || !endpoint.username) {
       callback({});
       return;
     }
-    if (!authEndpoint.username) {
-      callback({});
-      return;
-    }
-    callback({ authCredentials: { username: authEndpoint.username, password: authEndpoint.password } });
+    callback({ authCredentials: { username: endpoint.username, password: endpoint.password } });
   } catch {
     callback({});
   }
