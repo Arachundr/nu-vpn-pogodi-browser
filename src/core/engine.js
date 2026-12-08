@@ -424,7 +424,7 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
 
     // Unified catalog first, the old sources as a reserve. getCandidatePool
     // never throws: it always returns at least the built-in seed.
-    const { unified, servers: combined } = await getCandidatePool();
+    const { servers: combined } = await getCandidatePool();
     if (combined.length === 0) return stopWithError('no_servers', { keepEnabled });
 
     // Remember a direct IP once, so we can prove the proxy really changed it.
@@ -451,22 +451,16 @@ async function connectLocked({ reason = 'manual', serverId = null, excludeId = n
 
     const runtime = await getRuntime();
 
-    const pickCandidates = (stats) => {
-      const auto = { mode: 'auto', serverId: '' };
-      const seen = new Set();
-      const picked = [];
-      const sources = [
-        ...selectCandidates({ servers: unified, selection: auto, stats, now: Date.now(), limit: MAX_CANDIDATES, excludeId }),
-        ...selectCandidates({ servers: pool, selection: auto, stats, now: Date.now(), limit: MAX_CANDIDATES, excludeId }),
-      ];
-      for (const server of sources) {
-        if (seen.has(server.id)) continue;
-        seen.add(server.id);
-        picked.push(server);
-        if (picked.length >= MAX_CANDIDATES) break;
-      }
-      return picked;
-    };
+    // One ranked list: a fresh ping outranks the source order and the catalog
+    // baseline. `combined` is already de-duplicated by id.
+    const pickCandidates = (stats) => selectCandidates({
+      servers: combined,
+      selection: { mode: 'auto', serverId: '' },
+      stats,
+      now: Date.now(),
+      limit: MAX_CANDIDATES,
+      excludeId,
+    });
 
     let candidates;
     if (selection.mode === 'manual') {

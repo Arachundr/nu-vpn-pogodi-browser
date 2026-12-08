@@ -4,7 +4,7 @@
 
 import { mountHare } from './hare.js';
 import { normalizeDomain } from '../src/core/domains.js';
-import { splitByAvailability } from '../src/core/policy.js';
+import { buildPlaces, pickAuto } from '../src/core/places.js';
 
 const PING_FRESH_MS = 10 * 60 * 1000;
 // Ping above this is shown with the word "медленный", never colour alone.
@@ -321,13 +321,62 @@ function pingBadge(info) {
   return { cls, text, title: `Замер: ${hhmm(info.at)}` };
 }
 
-function serverRow(server, selected, busy, detail = false) {
-  const switching = pending.switch === server.id;
+// A fresh measurement decides who is alive. The catalog baseline is only a
+// fallback until the first sweep covers the node.
+function placesFromPool() {
+  const results = state && state.ping && state.ping.results ? state.ping.results : {};
+  const now = Date.now();
+  return buildPlaces(servers.map(server => {
+    const rec = results[server.id];
+    if (!rec || !Number.isFinite(rec.at) || now - rec.at > PING_FRESH_MS) return server;
+    const usable = rec.ok === true && rec.suspicious !== true && !rec.err && !rec.reason
+      && Number.isFinite(rec.ms) && rec.ms > 0;
+    return { ...server, pingMs: usable ? rec.ms : null };
+  }));
+}
+
+function placeBadge(place) {
+  if (!place.best) {
+    const mark = pingBadge(pingInfo(place.servers[0]));
+    return { cls: mark.cls, text: mark.text, title: mark.title };
+  }
+  const info = pingInfo(place.best);
+  const cls = place.pingMs < 300 ? 'fast' : place.pingMs < 1000 ? 'mid' : 'slow';
+  const slow = place.pingMs > SLOW_PING_MS ? ' · медленный' : '';
+  return {
+    cls,
+    text: `${Math.round(place.pingMs)} мс${slow}`,
+    title: info.fresh ? `Замер: ${hhmm(info.at)}` : 'Пинг из каталога',
+  };
+}
+
+function autoRow(selected, busy, auto) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = `server-row auto-row${selected ? ' selected' : ''}`;
+  row.disabled = busy;
+  row.setAttribute('aria-pressed', String(selected));
+  const main = document.createElement('span');
+  main.className = 'srv-main';
+  const name = document.createElement('span');
+  name.className = 'srv-name';
+  name.textContent = 'Авто · лучший по пингу';
+  main.append(name);
+  const badge = document.createElement('span');
+  badge.className = 'ping-badge';
+  badge.textContent = auto ? `${Math.round(auto.pingMs)} мс` : 'авто';
+  row.append(main, badge);
+  row.addEventListener('click', () => chooseServer('auto'));
+  return row;
+}
+
+function placeRow(place, selected, busy, detail = false) {
+  const switching = place.best && pending.switch === place.best.id;
   const row = document.createElement('button');
   row.type = 'button';
   row.className = `server-row${selected ? ' selected' : ''}`;
-  row.dataset.id = server.id;
-  row.disabled = busy;
+  row.dataset.place = place.id;
+  row.disabled = busy || !place.best;
   row.setAttribute('aria-pressed', String(selected));
 
   const main = document.createElement('span');
@@ -335,29 +384,24 @@ function serverRow(server, selected, busy, detail = false) {
 
   const name = document.createElement('span');
   name.className = 'srv-name';
-  name.textContent = server.country || server.label || server.id;
+  name.textContent = place.name;
   if (selected) {
     const tag = document.createElement('span');
     tag.className = 'srv-active';
     tag.textContent = 'активен';
     name.append(tag);
   }
+  main.append(name);
 
-  const addr = document.createElement('span');
-  addr.className = 'srv-addr';
-  addr.textContent = `${server.host}:${server.port}`;
-
-  main.append(name, addr);
-
-  const info = pingInfo(server);
-  if (info.ip) {
-    const ip = document.createElement('span');
-    ip.className = 'srv-ip';
-    ip.textContent = `IP выхода: ${info.ip}`;
-    main.append(ip);
+  if (place.total > 1) {
+    const count = document.createElement('span');
+    count.className = 'srv-addr';
+    count.textContent = `${place.total} узлов`;
+    main.append(count);
   }
 
-  if (detail) {
+  if (detail && place.servers[0]) {
+    const info = pingInfo(place.servers[0]);
     const meta = document.createElement('span');
     meta.className = 'srv-meta';
     const when = Number.isFinite(info.at) ? hhmm(info.at) : '—';
@@ -370,19 +414,20 @@ function serverRow(server, selected, busy, detail = false) {
     badge.className = 'ping-badge switch';
     badge.textContent = 'Переключаю…';
   } else {
-    const mark = pingBadge(info);
+    const mark = placeBadge(place);
     badge.className = `ping-badge ${mark.cls}`;
     badge.textContent = mark.text;
     if (mark.title) badge.title = mark.title;
   }
 
   row.append(main, badge);
-  row.addEventListener('click', () => chooseServer(server.id));
+  if (place.best) row.addEventListener('click', () => chooseServer(place.best.id));
   return row;
 }
 
 function renderServers() {
   const selectedId = state && state.current ? state.current.serverId : null;
+  const autoSelected = !state || !state.selection || state.selection.mode !== 'manual';
   const busy = pending.switch !== null || Boolean(state && (state.status === 'connecting' || state.status === 'disconnecting'));
 
   el.serversHint.textContent = pingStale ? 'данные устарели' : '';
@@ -397,19 +442,19 @@ function renderServers() {
     return;
   }
 
-  // Default view: only measured, error-free servers. The rest (no data,
-  // timeout, HTTP 407, stale) is available under the toggle below.
-  const results = state && state.ping && state.ping.results ? state.ping.results : {};
-  const { visible, hidden } = splitByAvailability(servers, results, Date.now(), PING_FRESH_MS);
+  const places = placesFromPool();
+  el.serverList.append(autoRow(autoSelected, busy, pickAuto(places)));
+  const live = places.filter(place => place.best);
+  const hidden = places.filter(place => !place.best);
 
-  if (visible.length === 0) {
+  if (live.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'hint';
-    empty.textContent = 'Нет проверенных рабочих серверов. Нажмите «Обновить пинг сейчас».';
+    empty.textContent = 'Нет проверенных рабочих мест. Нажмите «Обновить пинг сейчас».';
     el.serverList.append(empty);
   }
-  for (const server of visible) {
-    el.serverList.append(serverRow(server, server.id === selectedId, busy));
+  for (const place of live) {
+    el.serverList.append(placeRow(place, place.servers.some(server => server.id === selectedId), busy));
   }
 
   if (hidden.length > 0) {
@@ -427,8 +472,8 @@ function renderServers() {
     el.serverList.append(toggle);
 
     if (showUnavailable) {
-      for (const server of hidden) {
-        el.serverList.append(serverRow(server, server.id === selectedId, busy, true));
+      for (const place of hidden) {
+        el.serverList.append(placeRow(place, place.servers.some(server => server.id === selectedId), busy, true));
       }
     }
   }

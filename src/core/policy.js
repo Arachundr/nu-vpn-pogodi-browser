@@ -29,15 +29,15 @@ export function selectCandidates({ servers, selection, stats, now, limit = 4, ex
     return {
       server,
       index,
-      pinned: server.pinned === true,
-      ping: Number.isFinite(stat.pingMs) ? stat.pingMs : Infinity,
+      // A fresh measurement wins; the catalog baseline only breaks later ties.
+      ping: Number.isFinite(stat.pingMs) ? stat.pingMs
+        : Number.isFinite(server.pingMs) ? server.pingMs
+          : Infinity,
       okAt: stat.lastOkAt || 0,
     };
   });
 
   scored.sort((a, b) => {
-    // Pinned free servers are always tried first.
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     if (a.ping !== b.ping) return a.ping - b.ping;
     if (a.okAt !== b.okAt) return b.okAt - a.okAt;
     return a.index - b.index;
@@ -239,8 +239,8 @@ export async function runProbePool(probes, {
 
 /**
  * Orders servers for display and selection: reachable (not cooling down) first,
- * then fastest measured ping, then most recently seen working. Never reorders
- * the pinned top group — the caller keeps those on top by id.
+ * then fastest measured ping, then most recently seen working. No source or
+ * load-based priority outranks a fresh ping.
  */
 export function sortServers(servers, stats, now = Date.now()) {
   const list = Array.isArray(servers) ? servers : [];
@@ -251,7 +251,6 @@ export function sortServers(servers, stats, now = Date.now()) {
       return {
         server,
         index,
-        pinned: server.pinned === true,
         cooling: Boolean(stat.failUntil && stat.failUntil > now),
         // Live measurement wins; the seed's measured baseline is the fallback so
         // the list is ordered sensibly before the first real health check.
@@ -262,8 +261,6 @@ export function sortServers(servers, stats, now = Date.now()) {
       };
     })
     .sort((a, b) => {
-      // Pinned free servers stay on top of the list.
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       if (a.cooling !== b.cooling) return a.cooling ? 1 : -1;
       if (a.ping !== b.ping) return a.ping - b.ping;
       if (a.okAt !== b.okAt) return b.okAt - a.okAt;

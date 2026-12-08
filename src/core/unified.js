@@ -169,6 +169,8 @@ function toServer(raw, source, key) {
     label: typeof raw.label === 'string' && raw.label.trim()
       ? raw.label.trim().slice(0, 60)
       : `${source}:${key || host}`,
+    ...(typeof raw.place === 'string' && raw.place.trim() ? { place: raw.place.trim().slice(0, 60) } : {}),
+    ...(typeof raw.short === 'string' && raw.short.trim() ? { short: raw.short.trim().slice(0, 8) } : {}),
     source: String(raw.source || source || 'unified').slice(0, 32),
     ...(key ? { key: String(key).slice(0, 64) } : {}),
     ...(pingMs !== null ? { pingMs } : {}),
@@ -176,10 +178,28 @@ function toServer(raw, source, key) {
   };
 }
 
+const SOURCE_PRIORITY = { bunny: 0, censor: 1, dp: 2, rusvpn: 3, anonvpn: 4, browsec: 5 };
+
+function sourceRank(server) {
+  const rank = SOURCE_PRIORITY[server.source];
+  return Number.isInteger(rank) ? rank : 6;
+}
+
+/** One row per host:port; the preferred source wins regardless of list order. */
+function dedupeByEndpoint(servers) {
+  const best = new Map();
+  for (const server of servers) {
+    const prev = best.get(server.id);
+    if (!prev || sourceRank(server) < sourceRank(prev)) best.set(server.id, server);
+  }
+  return [...best.values()];
+}
+
 /**
  * Keeps only verified entries (status === "ok"), drops every other status
- * (fail / leak / anything unknown) and invalid host/port, then orders by the
- * measured ping so the fastest server is tried first.
+ * (fail / leak / anything unknown) and invalid host/port, collapses duplicate
+ * host:port rows by source priority, then orders by the measured ping so the
+ * fastest server is tried first.
  */
 export function parseUnifiedCatalog(data) {
   const list = Array.isArray(data) ? data
@@ -190,8 +210,9 @@ export function parseUnifiedCatalog(data) {
     const server = toServer(item, (item && item.source) || 'unified', item && item.key);
     if (server) servers.push(server);
   }
-  servers.sort((a, b) => (a.pingMs ?? Infinity) - (b.pingMs ?? Infinity));
-  return servers;
+  const unique = dedupeByEndpoint(servers);
+  unique.sort((a, b) => (a.pingMs ?? Infinity) - (b.pingMs ?? Infinity));
+  return unique;
 }
 
 /** The static fallback list, in the same shape as a parsed catalog. */
