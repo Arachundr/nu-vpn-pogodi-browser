@@ -94,7 +94,7 @@ async function main() {
   ok(!sessionKeys.includes('premium_de'), 'premium key is not requested');
   ok(!sessionKeys.includes('free_disabled'), 'disabled key is not requested');
   ok(servers.every(server => server.source === 'free'), 'all servers are free');
-  ok(sessionBodies.every(body => body.version === '2.0.73'), 'client version is 2.0.73');
+  ok(sessionBodies.every(body => body.version === '2.0.75'), 'client version is 2.0.73');
 
   // Exactly the golden three are pinned, whatever their load.
   const pinned = servers.filter(server => server.pinned);

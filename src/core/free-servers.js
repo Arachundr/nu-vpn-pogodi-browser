@@ -17,7 +17,7 @@ const SESSION_URL = 'https://bal.clause.su/api/proxy-session/v2';
 const CACHE_KEY = 'freeCache';
 const INSTALL_ID_KEY = 'installId';
 const FETCH_TIMEOUT_MS = 6000;
-const VERSION = '2.0.73';
+const VERSION = '2.0.75';
 
 const PINNED_KEYS = Object.freeze(['frankfurt', 'vienna_free', 'netherlands_free']);
 const MAX_KEYS = 18;
